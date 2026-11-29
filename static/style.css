@@ -272,3 +272,20 @@ dialog.dlg-cal::backdrop { background: rgba(15, 25, 40, .55); }
 @media (max-width: 600px) {
     .filtro.filtro-admin { grid-template-columns: 1fr; max-width: none; }
 }
+
+/* FAB "Registrarte" en la página de registro */
+.fab-registro {
+    position: fixed; right: 20px; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); z-index: 50;
+    display: inline-flex; align-items: center; gap: 8px;
+    background: #c0392b; color: white; border: 0; border-radius: 999px;
+    padding: 14px 24px; font-size: 17px; font-weight: 700; font-family: inherit; cursor: pointer;
+    box-shadow: 0 6px 20px rgba(0,0,0,.3); animation: fab-entra .25s ease-out, fab-pulso 2s ease-in-out .25s 3;
+}
+.fab-registro[hidden] { display: none; }
+.fab-registro:hover { background: #a93226; }
+.fab-registro:focus-visible { outline: 3px solid #1f3a5f; outline-offset: 3px; }
+@keyframes fab-entra { from { transform: translateY(30px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes fab-pulso { 50% { transform: scale(1.06); } }
+@media (max-width: 600px) { .fab-registro { left: 16px; right: 16px; justify-content: center; } }
+@media (prefers-reduced-motion: reduce) { .fab-registro { animation: none; } }
+body.con-fab { padding-bottom: 90px; }

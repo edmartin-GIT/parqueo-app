@@ -61,7 +61,7 @@ Cada misa tiene un mínimo de {{ CUPO }} servidores. Puedes inscribirte hasta co
             <input type="checkbox" name="acepta_whatsapp" value="1" {% if datos.acepta_whatsapp %}checked{% endif %}>
             <span>Acepto recibir un recordatorio por WhatsApp el día antes de mi turno.</span>
         </label>
-        <button type="submit" class="btn-enviar">Registrarme</button>
+        <button type="submit" class="btn-enviar" id="btn-registrarme">Registrarme</button>
     </section>
 
     <dialog id="dlg-cal" class="dlg-cal" role="dialog" aria-modal="true" aria-labelledby="dlg-cal-titulo">
@@ -156,6 +156,10 @@ Cada misa tiene un mínimo de {{ CUPO }} servidores. Puedes inscribirte hasta co
     </details>
 </section>
 
+<button type="button" class="fab-registro" id="fab-registro" hidden aria-label="Registrarte: confirma tu registro">
+    <span aria-hidden="true">&#10003;</span> Registrarte
+</button>
+
 <dialog id="dlg-clave" aria-labelledby="dlg-titulo">
     <h3 id="dlg-titulo">Clave de registro</h3>
     <p class="ayuda">Escribe la clave que te dio el coordinador del ministerio para confirmar tu registro.</p>
@@ -244,8 +248,26 @@ Cada misa tiene un mínimo de {{ CUPO }} servidores. Puedes inscribirte hasta co
     document.getElementById('clave-ok').addEventListener('click', confirmarClave);
     document.getElementById('clave-cancel').addEventListener('click', function () { claveInput.value = ''; dlg.close(); });
     claveInput.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); confirmarClave(); } });
-    form.addEventListener('change', refrescar);
+    // FAB "Registrarte": aparece en cuanto hay turnos elegidos, para que nadie se vaya sin confirmar.
+    var fab = document.getElementById('fab-registro');
+    var btnReal = document.getElementById('btn-registrarme');
+    function actualizarFab() {
+        var hayTurnos = form.querySelector('input[name="fechas"]:checked, input[name="especiales"]:checked');
+        fab.hidden = !hayTurnos || dlgCal.open || dlg.open;
+        document.body.classList.toggle('con-fab', !fab.hidden);
+    }
+    fab.addEventListener('click', function () {
+        if (form.requestSubmit) form.requestSubmit(btnReal); else btnReal.click();
+    });
+    dlgCal.addEventListener('close', actualizarFab);
+    dlg.addEventListener('close', actualizarFab);
+    form.querySelectorAll('input[name="misa"]').forEach(function (r) {
+        r.addEventListener('click', actualizarFab);
+    });
+
+    form.addEventListener('change', function () { refrescar(); actualizarFab(); });
     refrescar();
+    actualizarFab();
 
     var tabs = document.querySelectorAll('.mes-tab');
     function mostrarMes(i) {
