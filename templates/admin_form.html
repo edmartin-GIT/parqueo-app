@@ -7,6 +7,7 @@
     {% if volver %}
     <input type="hidden" name="volver_fecha" value="{{ volver.fecha }}">
     <input type="hidden" name="q" value="{{ volver.q }}">
+    <input type="hidden" name="volver_misa" value="{{ volver.misa }}">
     {% endif %}
     <label>Nombre
         <input type="text" name="nombre" value="{{ datos.nombre or '' }}" maxlength="60" required>
@@ -15,7 +16,8 @@
         <input type="text" name="apellido" value="{{ datos.apellido or '' }}" maxlength="60" required>
     </label>
     <label>Celular
-        <input type="tel" name="celular" value="{{ datos.celular or '' }}" placeholder="(305) 555-0123" required>
+        <input type="tel" name="celular" value="{{ datos.celular or '' }}" inputmode="tel" autocomplete="tel" maxlength="14" placeholder="(305)-555-0123"
+                   pattern="\(\d{3}\)-\d{3}-\d{4}" title="Formato (305)-555-0123: 10 dígitos, sin empezar con 1" data-mascara="celular" required>
     </label>
     <label>Turno (domingo o misa especial)
         <select name="turno" required>
@@ -29,6 +31,6 @@
         <span>Acepta recordatorio por WhatsApp</span>
     </label>
     <button type="submit" class="btn-enviar">Guardar</button>
-    <a class="boton-secundario" href="{% if volver %}{{ url_for('admin', fecha=volver.fecha, q=volver.q or None) }}{% else %}{{ url_for('admin') }}{% endif %}">Cancelar</a>
+    <a class="boton-secundario" href="{% if volver %}{{ url_for('admin', fecha=volver.fecha, q=volver.q or None, misa=volver.misa or None) }}{% else %}{{ url_for('admin') }}{% endif %}">Cancelar</a>
 </form>
 {% endblock %}

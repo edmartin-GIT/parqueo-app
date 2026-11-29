@@ -1,4 +1,5 @@
 import os
+import re
 import sqlite3
 from pathlib import Path
 
@@ -66,6 +67,24 @@ def _asegurar_columna_asistio(conn):
         conn.execute("ALTER TABLE registros ADD COLUMN asistio INTEGER")
 
 
+def _migrar_formato_celular(conn):
+    """Reescribe registros.celular al formato (305)-555-0123. Idempotente; omite numeros
+    invalidos y filas cuya actualizacion chocaria con UNIQUE(fecha, misa, celular)."""
+    for r in conn.execute("SELECT id, celular FROM registros").fetchall():
+        d = re.sub(r"\D", "", r["celular"] or "")
+        if len(d) == 11 and d.startswith("1"):
+            d = d[1:]
+        if len(d) != 10 or d.startswith("1"):
+            continue
+        nuevo = f"({d[:3]})-{d[3:6]}-{d[6:]}"
+        if nuevo == r["celular"]:
+            continue
+        try:
+            conn.execute("UPDATE registros SET celular=? WHERE id=?", (nuevo, r["id"]))
+        except sqlite3.IntegrityError:
+            pass
+
+
 def init_db():
     conn = get_conn()
     conn.executescript(
@@ -129,5 +148,6 @@ def init_db():
         conn.execute("ALTER TABLE registros ADD COLUMN acepta_whatsapp INTEGER NOT NULL DEFAULT 1")
     _asegurar_columna_asistio(conn)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_registros_turno ON registros(fecha, misa)")
+    _migrar_formato_celular(conn)
     conn.commit()
     conn.close()

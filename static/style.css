@@ -265,3 +265,10 @@ dialog.dlg-cal::backdrop { background: rgba(15, 25, 40, .55); }
 .filtro-buscar button { padding: 10px 16px; border: none; border-radius: 4px; background: #2980b9; color: white; font: inherit; cursor: pointer; }
 .filtro-buscar a { font-size: 14px; }
 .filtro-resultado { margin: 0 0 12px; font-size: 14px; color: #444; }
+
+/* Filtros del panel admin: Domingo y Misa lado a lado; buscador debajo a todo el ancho */
+.filtro.filtro-admin { max-width: 720px; grid-template-columns: 1fr 1fr; align-items: end; }
+.filtro.filtro-admin .filtro-q { grid-column: 1 / -1; }
+@media (max-width: 600px) {
+    .filtro.filtro-admin { grid-template-columns: 1fr; max-width: none; }
+}
