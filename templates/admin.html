@@ -16,7 +16,7 @@
     </div>
 </div>
 
-<form method="get" class="filtro">
+<form method="get" class="filtro filtro-admin">
     <label>Domingo
         <select name="fecha" onchange="this.form.submit()">
             <option value="">Todos</option>
@@ -25,13 +25,37 @@
             {% endfor %}
         </select>
     </label>
-    <noscript><button type="submit">Filtrar</button></noscript>
+    <label>Misa
+        <select name="misa" onchange="this.form.submit()">
+            <option value="">Todas</option>
+            {% for k, etq in MISAS.items() %}
+            <option value="{{ k }}" {% if k == misa %}selected{% endif %}>{{ etq }}</option>
+            {% endfor %}
+            {% if opciones_especiales %}
+            <optgroup label="Misas especiales">
+                {% for k, etq in opciones_especiales %}
+                <option value="{{ k }}" {% if k == misa %}selected{% endif %}>{{ etq }}</option>
+                {% endfor %}
+            </optgroup>
+            {% endif %}
+        </select>
+    </label>
+    <label class="filtro-q">Buscar servidor
+        <span class="filtro-buscar">
+            <input type="search" name="q" value="{{ q }}" maxlength="60" placeholder="Buscar por nombre, apellido o celular">
+            <button type="submit">Buscar</button>
+            {% if q %}<a href="{{ url_for('admin', fecha=filtro or None, misa=misa or None) }}">Limpiar</a>{% endif %}
+        </span>
+    </label>
 </form>
+{% if q %}
+<p class="filtro-resultado">{{ total }} resultado{{ '' if total == 1 else 's' }} para «{{ q }}»</p>
+{% endif %}
 
 <div class="tabla-wrap">
 <table class="tabla-principal">
     <thead>
-        <tr><th>Fecha</th><th>Misa</th><th>Nombre</th><th>Apellido</th><th>Celular</th><th>Acciones</th></tr>
+        <tr><th>Fecha</th><th>Misa</th><th>Nombre</th><th>Apellido</th><th>Celular</th><th>Asistencia</th><th>Acciones</th></tr>
     </thead>
     <tbody>
     {% for r in filas %}
@@ -41,17 +65,29 @@
             <td data-label="Nombre">{{ r.nombre }}</td>
             <td data-label="Apellido">{{ r.apellido }}</td>
             <td data-label="Celular">{{ r.celular }}</td>
+            <td data-label="Asistencia">
+                <span class="estado estado-{{ 'ok' if r.estado == 'Asistió' else 'no' if r.estado == 'No asistió' else 'pend' }}">{{ r.estado }}</span>
+                <form method="post" action="{{ url_for('admin_asistencia', id=r.id) }}" class="marcar">
+                    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+                    <input type="hidden" name="fecha" value="{{ filtro }}">
+                    <input type="hidden" name="q" value="{{ q }}">
+                    <input type="hidden" name="misa" value="{{ misa }}">
+                    <label class="chk-asist"><input type="checkbox" name="asistio" value="1" {% if r.asistio == 1 %}checked{% endif %} onchange="this.form.submit()"> Asistió</label>
+                </form>
+            </td>
             <td class="acciones" data-label="Acciones">
-                <a href="{{ url_for('admin_editar', id=r.id) }}">Modificar</a>
+                <a href="{{ url_for('admin_editar', id=r.id, volver_fecha=filtro, q=q, volver_misa=misa) }}">Modificar</a>
                 <form method="post" action="{{ url_for('admin_eliminar', id=r.id) }}" onsubmit="return confirm('Eliminar este registro?');">
                     <input type="hidden" name="csrf" value="{{ csrf_token() }}">
                     <input type="hidden" name="fecha" value="{{ filtro }}">
+                    <input type="hidden" name="q" value="{{ q }}">
+                    <input type="hidden" name="misa" value="{{ misa }}">
                     <button type="submit">Borrar</button>
                 </form>
             </td>
         </tr>
     {% else %}
-        <tr><td colspan="6">No hay registros para este filtro.</td></tr>
+        <tr><td colspan="7">{% if q %}No se encontraron servidores con «{{ q }}».{% else %}No hay registros para este filtro.{% endif %}</td></tr>
     {% endfor %}
     </tbody>
 </table>

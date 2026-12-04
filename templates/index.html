@@ -25,8 +25,8 @@ Cada misa tiene un mínimo de {{ CUPO }} servidores. Puedes inscribirte hasta co
             </label>
         </div>
         <label>Numero de celular
-            <input type="tel" name="celular" id="celular" value="{{ datos.celular or '' }}" inputmode="tel"
-                   autocomplete="tel" placeholder="(305) 555-0123" required>
+            <input type="tel" name="celular" id="celular" value="{{ datos.celular or '' }}" inputmode="tel" autocomplete="tel" maxlength="14" placeholder="(305)-555-0123"
+                   pattern="\(\d{3}\)-\d{3}-\d{4}" title="Formato (305)-555-0123: 10 dígitos, sin empezar con 1" data-mascara="celular" required>
         </label>
 
         <fieldset class="misas">
@@ -61,7 +61,7 @@ Cada misa tiene un mínimo de {{ CUPO }} servidores. Puedes inscribirte hasta co
             <input type="checkbox" name="acepta_whatsapp" value="1" {% if datos.acepta_whatsapp %}checked{% endif %}>
             <span>Acepto recibir un recordatorio por WhatsApp el día antes de mi turno.</span>
         </label>
-        <button type="submit" class="btn-enviar">Registrarme</button>
+        <button type="submit" class="btn-enviar" id="btn-registrarme">Registrarme</button>
     </section>
 
     <dialog id="dlg-cal" class="dlg-cal" role="dialog" aria-modal="true" aria-labelledby="dlg-cal-titulo">
@@ -113,6 +113,53 @@ Cada misa tiene un mínimo de {{ CUPO }} servidores. Puedes inscribirte hasta co
     </dialog>
 </form>
 
+<section class="ranking" id="ranking">
+    <div class="ranking-cab">
+        <h2>Reto del parqueo: ranking de servidores</h2>
+        {% if reto_iniciado %}<p class="ayuda">Estrellas acumuladas desde el {{ inicio_reto|fecha_larga }} hasta el {{ hoy_iso|fecha_larga }}. Se actualiza solo.</p>{% endif %}
+    </div>
+    {% if not reto_iniciado %}<p class="aviso-reto">El reto comienza el {{ inicio_reto|fecha_larga }}. Todos empiezan con 0 estrellas.</p>{% endif %}
+    {% if ranking %}
+    <div class="tabla-wrap">
+    <table class="tabla-ranking">
+        <thead>
+            <tr><th>#</th><th>Servidor</th><th class="num">Estrellas</th><th class="num">Servicios</th><th class="num">Faltas</th><th class="num">Bonos</th></tr>
+        </thead>
+        <tbody>
+        {% for x in ranking[:15] %}
+            <tr class="{% if reto_iniciado and x.posicion <= 3 %}podio podio-{{ x.posicion }}{% endif %}">
+                <td class="pos"><span>{% if reto_iniciado %}{{ x.posicion }}{% else %}–{% endif %}</span></td>
+                <td class="quien">{{ x.publico }}</td>
+                <td class="num est">{{ x.estrellas if reto_iniciado else 0 }} <span class="estrella-g">★</span></td>
+                <td class="num">{{ x.servicios if reto_iniciado else 0 }}</td>
+                <td class="num">{{ x.ausencias if reto_iniciado else 0 }}</td>
+                <td class="num">{% if reto_iniciado and x.meses_perfectos %}{{ x.meses_perfectos|length }} ×5 ★{% else %}-{% endif %}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+    {% if ranking|length > 15 %}<p class="ayuda">Y {{ ranking|length - 15 }} servidores más {% if reto_iniciado %}participando{% else %}inscritos{% endif %}.</p>{% endif %}
+    {% else %}
+    <p class="ayuda">Aún no hay servidores inscritos.</p>
+    {% endif %}
+    <details class="reglas">
+        <summary>¿Cómo se ganan las estrellas?</summary>
+        <ul>
+            <li>El reto cuenta los servicios desde el {{ inicio_reto|fecha_larga }}.</li>
+            <li>Tu primer servicio en el parqueo vale <strong>+3 estrellas</strong>.</li>
+            <li>Cada servicio al que asistes: <strong>+1 estrella</strong>.</li>
+            <li><strong>Misas Especiales</strong>: si asistes, ganas <strong>+2 estrellas</strong>.</li>
+            <li>Cada servicio en el que te registras y no asistes: <strong>−1 estrella</strong>.</li>
+            <li>Si asistes a <strong>todos los domingos de un mes</strong>, ganas <strong>+5 estrellas</strong>. Se suman al comenzar el mes siguiente.</li>
+        </ul>
+    </details>
+</section>
+
+<button type="button" class="fab-registro" id="fab-registro" hidden aria-label="Registrarte: confirma tu registro">
+    <span aria-hidden="true">&#10003;</span> Registrarte
+</button>
+
 <dialog id="dlg-clave" aria-labelledby="dlg-titulo">
     <h3 id="dlg-titulo">Clave de registro</h3>
     <p class="ayuda">Escribe la clave que te dio el coordinador del ministerio para confirmar tu registro.</p>
@@ -124,27 +171,12 @@ Cada misa tiene un mínimo de {{ CUPO }} servidores. Puedes inscribirte hasta co
 </dialog>
 {% endblock %}
 
-{% block footer %}
-<footer class="legal">
-    <strong>Curiosity Logic LLC</strong><br>
-    Todos los derechos reservados. El contenido, las marcas registradas, los logotipos y la propiedad intelectual mostrados en este sitio web están protegidos por las leyes de derechos de autor y marcas aplicables. Queda estrictamente prohibida su uso, reproducción o distribución no autorizada.<br>
-    Contacto: info@curiositylogic.com
-</footer>
-{% endblock %}
-
 {% block scripts %}
 <script>
 (function () {
     var form = document.getElementById('registro');
-    var cel = document.getElementById('celular');
     var CUPO = {{ CUPO }};
     var etiquetas = {{ MISAS|tojson }};
-
-    cel.addEventListener('input', function () {
-        var d = cel.value.replace(/\D/g, '').slice(0, 10);
-        cel.value = d.length < 4 ? d : d.length < 7 ? '(' + d.slice(0, 3) + ') ' + d.slice(3)
-            : '(' + d.slice(0, 3) + ') ' + d.slice(3, 6) + '-' + d.slice(6);
-    });
 
     function misaActual() {
         var r = form.querySelector('input[name="misa"]:checked');
@@ -216,8 +248,26 @@ Cada misa tiene un mínimo de {{ CUPO }} servidores. Puedes inscribirte hasta co
     document.getElementById('clave-ok').addEventListener('click', confirmarClave);
     document.getElementById('clave-cancel').addEventListener('click', function () { claveInput.value = ''; dlg.close(); });
     claveInput.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); confirmarClave(); } });
-    form.addEventListener('change', refrescar);
+    // FAB "Registrarte": aparece en cuanto hay turnos elegidos, para que nadie se vaya sin confirmar.
+    var fab = document.getElementById('fab-registro');
+    var btnReal = document.getElementById('btn-registrarme');
+    function actualizarFab() {
+        var hayTurnos = form.querySelector('input[name="fechas"]:checked, input[name="especiales"]:checked');
+        fab.hidden = !hayTurnos || dlgCal.open || dlg.open;
+        document.body.classList.toggle('con-fab', !fab.hidden);
+    }
+    fab.addEventListener('click', function () {
+        if (form.requestSubmit) form.requestSubmit(btnReal); else btnReal.click();
+    });
+    dlgCal.addEventListener('close', actualizarFab);
+    dlg.addEventListener('close', actualizarFab);
+    form.querySelectorAll('input[name="misa"]').forEach(function (r) {
+        r.addEventListener('click', actualizarFab);
+    });
+
+    form.addEventListener('change', function () { refrescar(); actualizarFab(); });
     refrescar();
+    actualizarFab();
 
     var tabs = document.querySelectorAll('.mes-tab');
     function mostrarMes(i) {

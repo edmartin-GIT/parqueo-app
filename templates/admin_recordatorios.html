@@ -30,7 +30,8 @@
     <input type="hidden" name="csrf" value="{{ csrf_token() }}">
     <input type="hidden" name="fecha" value="{{ fecha }}">
     <label>Teléfono de prueba
-        <input type="tel" name="telefono" placeholder="(305) 555-0123" required>
+        <input type="tel" name="telefono" inputmode="tel" autocomplete="tel" maxlength="14" placeholder="(305)-555-0123"
+                   pattern="\(\d{3}\)-\d{3}-\d{4}" title="Formato (305)-555-0123: 10 dígitos, sin empezar con 1" data-mascara="celular" required>
     </label>
     <button type="submit" class="boton-secundario">Enviar prueba</button>
 </form>

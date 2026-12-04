@@ -6,6 +6,7 @@ import re
 import secrets
 import sqlite3
 import time
+import unicodedata
 from datetime import date, datetime, timedelta
 from functools import wraps
 from io import BytesIO
@@ -14,8 +15,8 @@ from zoneinfo import ZoneInfo
 import click
 import openpyxl
 from flask import (
-    Flask, abort, flash, redirect, render_template, request, send_file,
-    session, url_for,
+    Flask, Response, abort, flash, redirect, render_template, request,
+    send_file, session, url_for,
 )
 from openpyxl.styles import Font
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -23,6 +24,8 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 import whatsapp
 from db import CUPO_MAXIMO, DB_PATH, MESES_ADELANTE, MISAS, get_conn, init_db
 from recordatorios import enviar_recordatorios, estado_recordatorios, parametros_plantilla
+from webhook_whatsapp import firma_valida, procesar_en_segundo_plano
+from ranking import calcular_ranking, inicio_reto
 
 ZONA = ZoneInfo("America/New_York")
 
@@ -178,9 +181,9 @@ def normalizar_celular(valor):
     digitos = re.sub(r"\D", "", valor or "")
     if len(digitos) == 11 and digitos.startswith("1"):
         digitos = digitos[1:]
-    if len(digitos) != 10:
+    if len(digitos) != 10 or digitos.startswith("1"):
         return None
-    return f"({digitos[:3]}) {digitos[3:6]}-{digitos[6:]}"
+    return f"({digitos[:3]})-{digitos[3:6]}-{digitos[6:]}"
 
 
 def limpiar_texto(valor, largo=60):
@@ -311,6 +314,15 @@ def construir_meses(cuentas, domingos, fechas_especiales):
     return meses
 
 
+def ranking_actual():
+    conn = get_conn()
+    filas = [dict(r) for r in conn.execute(
+        "SELECT fecha, misa, nombre, apellido, celular, asistio FROM registros")]
+    conn.close()
+    inicio = inicio_reto()
+    return calcular_ranking(filas, hoy(), inicio=inicio), inicio, hoy() >= inicio
+
+
 def pagina_registro(datos=None, seleccionadas=(), especiales_sel=()):
     conn = get_conn()
     cuentas = conteos(conn)
@@ -323,6 +335,7 @@ def pagina_registro(datos=None, seleccionadas=(), especiales_sel=()):
             "id": e["id"], "fecha": e["fecha"], "etiqueta": etiqueta_especial(e),
             "n": n, "cupo": e["cupo"], "lleno": n >= e["cupo"],
         })
+    ranking, inicio, reto_iniciado = ranking_actual()
     return render_template(
         "index.html",
         meses=construir_meses(cuentas, domingos_disponibles(), {e["fecha"] for e in esp}),
@@ -331,6 +344,10 @@ def pagina_registro(datos=None, seleccionadas=(), especiales_sel=()):
         seleccionadas=set(seleccionadas),
         especiales_sel={str(x) for x in especiales_sel},
         requiere_clave=bool(clave_registro()),
+        ranking=ranking,
+        hoy_iso=hoy().isoformat(),
+        inicio_reto=inicio.isoformat(),
+        reto_iniciado=reto_iniciado,
         titulo_pagina="Registro de servidores",
     )
 
@@ -360,7 +377,7 @@ def registrar():
     if not apellido:
         errores.append("Apellido es requerido.")
     if not celular:
-        errores.append("El celular debe tener 10 digitos.")
+        errores.append("El celular debe tener 10 dígitos y no puede empezar con 1.")
     if not fechas and not ids_especiales:
         errores.append("Elige al menos un domingo en el calendario o una misa especial.")
     if fechas and misa not in MISAS:
@@ -506,7 +523,24 @@ def admin_salir():
     return redirect(url_for("index"))
 
 
-def registros_filtrados(fecha):
+def normalizar_busqueda(texto):
+    """Minusculas, sin acentos y con espacios colapsados, para buscar sin distinguir tildes."""
+    d = unicodedata.normalize("NFKD", texto or "")
+    d = "".join(c for c in d if not unicodedata.combining(c))
+    return " ".join(d.casefold().split())
+
+
+def coincide_busqueda(r, q_norm, q_digitos):
+    nombre = normalizar_busqueda(r["nombre"])
+    apellido = normalizar_busqueda(r["apellido"])
+    if q_norm in f"{nombre} {apellido}" or q_norm in f"{apellido} {nombre}":
+        return True
+    if len(q_digitos) >= 3:
+        return q_digitos in "".join(c for c in (r["celular"] or "") if c.isdigit())
+    return False
+
+
+def registros_filtrados(fecha, q="", misa=""):
     conn = get_conn()
     if fecha:
         filas = conn.execute(
@@ -517,7 +551,20 @@ def registros_filtrados(fecha):
     fechas = [r["fecha"] for r in conn.execute("SELECT DISTINCT fecha FROM registros ORDER BY fecha")]
     especiales = todos_especiales(conn)
     conn.close()
-    filas = [{**dict(r), "turno": etiqueta_turno(r["misa"], especiales)} for r in filas]
+    hoy_iso = hoy().isoformat()
+
+    def estado(r):
+        if r["asistio"] == 1:
+            return "Asistió"
+        return "No asistió" if r["fecha"] < hoy_iso else "Pendiente"
+
+    q_norm = normalizar_busqueda(q)
+    if q_norm:
+        q_digitos = "".join(c for c in q if c.isdigit())
+        filas = [r for r in filas if coincide_busqueda(r, q_norm, q_digitos)]
+    if misa:
+        filas = [r for r in filas if r["misa"] == misa]
+    filas = [{**dict(r), "turno": etiqueta_turno(r["misa"], especiales), "estado": estado(r)} for r in filas]
     return filas, fechas, especiales
 
 
@@ -541,17 +588,44 @@ def opciones_turnos(incluir=None):
     return [(f"{f}|{k}", t) for (f, k), t in sorted(opciones.items())]
 
 
+def volver_admin(fecha, q, misa=""):
+    """Redirige al panel conservando fecha, busqueda y misa (omite q y misa si estan vacias)."""
+    params = {"fecha": fecha}
+    q = (q or "").strip()[:60]
+    if q:
+        params["q"] = q
+    if misa:
+        params["misa"] = misa
+    return redirect(url_for("admin", **params))
+
+
+def misa_valida(misa, especiales):
+    """Devuelve la clave de misa si es una misa fija o una especial existente; si no, ''."""
+    misa = (misa or "").strip()
+    if misa in MISAS or (misa in especiales and misa[1:].isdigit()):
+        return misa
+    return ""
+
+
 @app.route("/admin")
 @requiere_admin
 def admin():
     fecha = request.args.get("fecha", "")
-    filas, fechas_con_datos, _ = registros_filtrados(fecha)
+    q = request.args.get("q", "").strip()[:60]
     conn = get_conn()
+    especiales = todos_especiales(conn)
     fechas_esp = {e["fecha"] for e in especiales_en_ventana(conn)}
     conn.close()
+    misa = misa_valida(request.args.get("misa", ""), especiales)
+    filas, fechas_con_datos, _ = registros_filtrados(fecha, q, misa)
+    opciones_especiales = [
+        (k, etiqueta_turno(k, especiales))
+        for k, e in sorted(especiales.items(), key=lambda kv: (kv[1]["fecha"], kv[1]["hora"], kv[1]["id"]))
+        if not fecha or e["fecha"] == fecha
+    ]
     todas = sorted({d.isoformat() for d in domingos_disponibles()} | set(fechas_con_datos) | fechas_esp)
     return render_template("admin.html", filas=filas, fechas=todas, filtro=fecha,
-                           titulo_pagina="Administrar registros")
+                           misa=misa, opciones_especiales=opciones_especiales, q=q, total=len(filas), titulo_pagina="Administrar registros")
 
 
 def datos_formulario_admin():
@@ -568,7 +642,7 @@ def datos_formulario_admin():
     if not nombre or not apellido:
         errores.append("Nombre y apellido son requeridos.")
     if not celular:
-        errores.append("El celular debe tener 10 digitos.")
+        errores.append("El celular debe tener 10 dígitos y no puede empezar con 1.")
     return errores, (nombre, apellido, celular, fecha, misa)
 
 
@@ -616,6 +690,12 @@ def admin_editar(id):
         flash("Registro no encontrado.", "error")
         return redirect(url_for("admin"))
 
+    origen = request.form if request.method == "POST" else request.args
+    volver = None
+    if "volver_fecha" in origen:
+        volver = {"fecha": origen.get("volver_fecha", ""), "q": origen.get("q", "").strip()[:60],
+                  "misa": origen.get("volver_misa", "").strip()[:10]}
+
     if request.method == "POST":
         errores, datos = datos_formulario_admin()
         if not errores:
@@ -642,6 +722,8 @@ def admin_editar(id):
                     conn.commit()
                     flash("Registro actualizado.", "success")
                     conn.close()
+                    if volver is not None:
+                        return volver_admin(volver["fecha"], volver["q"], volver["misa"])
                     return redirect(url_for("admin", fecha=fecha))
             except sqlite3.IntegrityError:
                 conn.rollback()
@@ -652,8 +734,20 @@ def admin_editar(id):
         d = dict(zip(("nombre", "apellido", "celular", "fecha", "misa"), datos))
         d["id"] = id
         d["acepta_whatsapp"] = acepta_admin()
-        return formulario_registro(d, "Modificar servidor", editar=True)
-    return formulario_registro(dict(fila), "Modificar servidor", editar=True)
+        return formulario_registro(d, "Modificar servidor", editar=True, volver=volver)
+    return formulario_registro(dict(fila), "Modificar servidor", editar=True, volver=volver)
+
+
+@app.route("/admin/asistencia/<int:id>", methods=["POST"])
+@requiere_admin
+def admin_asistencia(id):
+    valor = "1" if request.form.get("asistio") == "1" else "0"
+    conn = get_conn()
+    conn.execute("UPDATE registros SET asistio=? WHERE id=?", (int(valor), id))
+    conn.commit()
+    conn.close()
+    return volver_admin(request.form.get("fecha", ""), request.form.get("q", ""),
+                        request.form.get("misa", ""))
 
 
 @app.route("/admin/eliminar/<int:id>", methods=["POST"])
@@ -664,7 +758,8 @@ def admin_eliminar(id):
     conn.commit()
     conn.close()
     flash("Registro eliminado.", "success")
-    return redirect(url_for("admin", fecha=request.form.get("fecha", "")))
+    return volver_admin(request.form.get("fecha", ""), request.form.get("q", ""),
+                        request.form.get("misa", ""))
 
 
 # ---------- Administrador: clave de registro ----------
@@ -823,6 +918,8 @@ def admin_recordatorios():
     filas = estado_recordatorios(conn, fecha)
     especiales = todos_especiales(conn)
     conn.close()
+    if misa:
+        filas = [r for r in filas if r["misa"] == misa]
     filas = [{**dict(r), "turno": etiqueta_turno(r["misa"], especiales)} for r in filas]
     return render_template("admin_recordatorios.html", filas=filas, fecha=fecha,
                            configurado=whatsapp.configurado(),
@@ -867,12 +964,12 @@ def admin_exportar():
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Turnos de Parqueo"
-    ws.append(["Fecha", "Misa", "Nombre", "Apellido", "Celular", "Acepta WhatsApp"])
+    ws.append(["Fecha", "Misa", "Nombre", "Apellido", "Celular", "Acepta WhatsApp", "Asistencia"])
     for c in ws[1]:
         c.font = Font(bold=True)
     for r in filas:
         ws.append([r["fecha"], r["turno"], r["nombre"], r["apellido"], r["celular"],
-                   "Sí" if r["acepta_whatsapp"] else "No"])
+                   "Sí" if r["acepta_whatsapp"] else "No", r["estado"]])
     for col in ws.columns:
         ancho = max((len(str(c.value)) for c in col if c.value is not None), default=10)
         ws.column_dimensions[col[0].column_letter].width = ancho + 2
@@ -884,6 +981,33 @@ def admin_exportar():
         download_name=f"turnos_parqueo_{hoy().isoformat()}.xlsx",
         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
+
+
+# ---------- Webhook de WhatsApp (sin sesion ni CSRF: se autentica por firma HMAC) ----------
+
+WEBHOOK_MAX_BYTES = 1024 * 1024
+
+
+@app.route("/webhooks/whatsapp", methods=["GET", "POST"])
+def webhook_whatsapp():
+    if request.method == "GET":
+        esperado = os.environ.get("WHATSAPP_VERIFY_TOKEN", "")
+        token = request.args.get("hub.verify_token", "")
+        if (esperado and request.args.get("hub.mode") == "subscribe"
+                and hmac.compare_digest(token.encode("utf-8"), esperado.encode("utf-8"))):
+            return Response(request.args.get("hub.challenge", ""), mimetype="text/plain")
+        return Response("Forbidden", status=403, mimetype="text/plain")
+
+    if request.content_length is not None and request.content_length > WEBHOOK_MAX_BYTES:
+        return Response("Payload too large", status=413, mimetype="text/plain")
+    body = request.get_data(cache=False)
+    if len(body) > WEBHOOK_MAX_BYTES:
+        return Response("Payload too large", status=413, mimetype="text/plain")
+    if not firma_valida(body, request.headers.get("X-Hub-Signature-256", ""),
+                        os.environ.get("WHATSAPP_APP_SECRET", "")):
+        return Response("Unauthorized", status=401, mimetype="text/plain")
+    procesar_en_segundo_plano(body)
+    return Response("OK", status=200, mimetype="text/plain")
 
 
 @app.after_request

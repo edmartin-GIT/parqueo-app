@@ -28,7 +28,12 @@ Queda en `http://localhost:5002`. La base SQLite (`parqueo.db`) se crea sola en 
 | `ADMIN_PASSWORD` | Contraseña del panel `/admin`. Sin ella el acceso de administrador queda deshabilitado. |
 | `PARQUEO_DB_PATH` | Ruta de la base SQLite (en Docker: `/app/data/parqueo.db`). |
 | `SECRET_KEY` | Opcional. Si falta, se genera una y se guarda junto a la base de datos. |
+| `RANKING_INICIO` | Opcional. Fecha ISO (`AAAA-MM-DD`) de inicio del reto de estrellas. Por defecto `2026-12-01`. |
 | `COOKIE_SECURE` | `1` en produccion con HTTPS (el Dockerfile ya lo activa). |
+
+## Reto de estrellas (ranking)
+
+El reto comienza el 1 de diciembre de 2026: antes de esa fecha todos los servidores aparecen con 0 estrellas, y desde entonces solo cuentan los servicios con fecha igual o posterior al inicio (el primer servicio asistido dentro del reto vale 3 estrellas). Se puede cambiar con la variable opcional `RANKING_INICIO`.
 
 ## Despliegue en el VPS de curiositylogic.cloud (Docker + Traefik)
 
@@ -131,3 +136,20 @@ Corre todos los dias a las 14:00 y 15:00 UTC, pero `--solo-hora 10` hace que sol
 
 - `docker compose exec -T parqueo-app flask --app app enviar-recordatorios --simulado --fecha 2026-11-29` registra el estado `simulado` sin enviar nada.
 - En `/admin/recordatorios` (boton "Recordatorios" del panel) se ve el estado por servidor, se puede usar "Enviar recordatorios ahora" para la fecha elegida y "Enviar prueba" para mandar la plantilla con datos de ejemplo a un telefono (no se guarda en la base).
+
+## Webhook de WhatsApp (estados de entrega)
+
+Recibe de Meta los estados de cada mensaje (`sent`, `delivered`, `read`, `failed`) y los mensajes entrantes, y los guarda en la tabla `whatsapp_events`. Los `failed` quedan ademas en el log como `WARNING` con el codigo y titulo del error.
+
+- URL de callback: `https://parqueo.guadalupedoral.app/webhooks/whatsapp`
+- `WHATSAPP_VERIFY_TOKEN`: texto inventado por el administrador; se escribe igual en Meta al configurar el webhook.
+- `WHATSAPP_APP_SECRET`: App secret en Meta (App settings > Basic > App secret); se usa para validar la firma `X-Hub-Signature-256`.
+
+Lineas del compose (seccion `environment` de `parqueo-app`):
+
+```yaml
+- WHATSAPP_VERIFY_TOKEN=${PARQUEO_WHATSAPP_VERIFY_TOKEN}
+- WHATSAPP_APP_SECRET=${PARQUEO_WHATSAPP_APP_SECRET}
+```
+
+En Meta, ir a WhatsApp > Configuration > Webhook, pegar la URL y el verify token, y suscribirse al campo `messages`.

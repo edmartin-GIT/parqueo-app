@@ -1,4 +1,5 @@
 import os
+import re
 import sqlite3
 from pathlib import Path
 
@@ -31,8 +32,12 @@ def _migrar_registros(conn):
     ).fetchone()
     if fila is None or "CHECK" not in (fila["sql"] or "").upper():
         return
+    viejas = {c["name"] for c in conn.execute("PRAGMA table_info(registros)")}
+    copiar = ["id", "nombre", "apellido", "celular", "fecha", "misa", "creado"]
+    copiar += [c for c in ("asistio", "acepta_whatsapp") if c in viejas]
+    lista = ", ".join(copiar)
     conn.executescript(
-        """
+        f"""
         BEGIN;
         CREATE TABLE registros_nueva (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -42,15 +47,42 @@ def _migrar_registros(conn):
             fecha TEXT NOT NULL,
             misa TEXT NOT NULL,
             creado TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            asistio INTEGER,
+            acepta_whatsapp INTEGER NOT NULL DEFAULT 1,
             UNIQUE(fecha, misa, celular)
         );
-        INSERT INTO registros_nueva (id, nombre, apellido, celular, fecha, misa, creado)
-            SELECT id, nombre, apellido, celular, fecha, misa, creado FROM registros;
+        INSERT INTO registros_nueva ({lista})
+            SELECT {lista} FROM registros;
         DROP TABLE registros;
         ALTER TABLE registros_nueva RENAME TO registros;
         COMMIT;
         """
     )
+
+
+def _asegurar_columna_asistio(conn):
+    """asistio: NULL = sin marcar, 1 = asistio, 0 = no asistio."""
+    columnas = [c["name"] for c in conn.execute("PRAGMA table_info(registros)")]
+    if "asistio" not in columnas:
+        conn.execute("ALTER TABLE registros ADD COLUMN asistio INTEGER")
+
+
+def _migrar_formato_celular(conn):
+    """Reescribe registros.celular al formato (305)-555-0123. Idempotente; omite numeros
+    invalidos y filas cuya actualizacion chocaria con UNIQUE(fecha, misa, celular)."""
+    for r in conn.execute("SELECT id, celular FROM registros").fetchall():
+        d = re.sub(r"\D", "", r["celular"] or "")
+        if len(d) == 11 and d.startswith("1"):
+            d = d[1:]
+        if len(d) != 10 or d.startswith("1"):
+            continue
+        nuevo = f"({d[:3]})-{d[3:6]}-{d[6:]}"
+        if nuevo == r["celular"]:
+            continue
+        try:
+            conn.execute("UPDATE registros SET celular=? WHERE id=?", (nuevo, r["id"]))
+        except sqlite3.IntegrityError:
+            pass
 
 
 def init_db():
@@ -65,6 +97,7 @@ def init_db():
             fecha TEXT NOT NULL,
             misa TEXT NOT NULL,
             creado TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            asistio INTEGER,
             UNIQUE(fecha, misa, celular)
         );
         CREATE TABLE IF NOT EXISTS config (
@@ -91,12 +124,30 @@ def init_db():
             enviado_en TEXT,
             UNIQUE(registro_id, tipo)
         );
+        CREATE TABLE IF NOT EXISTS whatsapp_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            recibido TEXT NOT NULL DEFAULT (datetime('now')),
+            tipo TEXT NOT NULL,
+            wamid TEXT,
+            status TEXT,
+            timestamp TEXT,
+            recipient_id TEXT,
+            error_code INTEGER,
+            error_title TEXT,
+            error_details TEXT,
+            from_number TEXT,
+            msg_type TEXT,
+            text_body TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_whatsapp_events_wamid ON whatsapp_events(wamid);
         """
     )
     _migrar_registros(conn)
     columnas = [c["name"] for c in conn.execute("PRAGMA table_info(registros)")]
     if "acepta_whatsapp" not in columnas:
         conn.execute("ALTER TABLE registros ADD COLUMN acepta_whatsapp INTEGER NOT NULL DEFAULT 1")
+    _asegurar_columna_asistio(conn)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_registros_turno ON registros(fecha, misa)")
+    _migrar_formato_celular(conn)
     conn.commit()
     conn.close()
